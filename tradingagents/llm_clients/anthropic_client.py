@@ -1,3 +1,4 @@
+import os
 import re
 from typing import Any
 
@@ -53,6 +54,21 @@ class NormalizedChatAnthropic(ChatAnthropic):
     downstream handling.
     """
 
+    # Automatic prompt caching, only where it pays. A cache write costs 1.25x
+    # input and only a later call that repeats the same prefix reads it back
+    # (0.05-0.1x). Analyst tool loops resend the whole growing conversation
+    # each step, so they gain. One-shot prompts (debate turns, managers,
+    # forced-tool structured output) never repeat a prefix and would only pay
+    # the write premium, so they are left uncached.
+    auto_cache: bool = False
+
+    def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        choice = (payload.get("tool_choice") or {}).get("type")
+        if self.auto_cache and payload.get("tools") and choice not in ("tool", "any"):
+            payload.setdefault("cache_control", {"type": "ephemeral"})
+        return payload
+
     def invoke(self, input, config=None, **kwargs):
         return normalize_content(super().invoke(input, config, **kwargs))
 
@@ -82,6 +98,12 @@ class AnthropicClient(BaseLLMClient):
             if key == "effort" and not _supports_effort(self.model):
                 continue
             llm_kwargs[key] = self.kwargs[key]
+
+        # Prompt caching for tool loops (see NormalizedChatAnthropic.auto_cache).
+        # Direct Anthropic API only (a custom base_url proxy may reject it).
+        # Off with TRADINGAGENTS_ANTHROPIC_CACHE=0.
+        if not self.base_url and os.getenv("TRADINGAGENTS_ANTHROPIC_CACHE", "1") != "0":
+            llm_kwargs["auto_cache"] = True
 
         return NormalizedChatAnthropic(**llm_kwargs)
 
