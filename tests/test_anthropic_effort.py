@@ -61,7 +61,7 @@ class TestEffortGate:
         "model",
         # Claude 5 family uses single-number version IDs; all are effort-capable.
         ["claude-sonnet-5", "claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-opus-5-5",
-         "claude-fable-5-1"],
+         "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6"],
     )
     def test_claude_5_family_receives_effort(self, monkeypatch, model):
         captured = _capture_kwargs(monkeypatch)
@@ -97,3 +97,19 @@ class TestEffortGate:
         assert captured["kwargs"]["max_tokens"] == 1024
         assert captured["kwargs"]["timeout"] == 30
         assert "effort" not in captured["kwargs"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+class TestClaude56Request:
+    def test_output_limit_is_the_models_own_and_temperature_is_dropped(self, model):
+        llm = mod.AnthropicClient(model=model, temperature=0.2, effort="low", api_key="x").get_llm()
+        payload = llm._get_request_payload("hi")
+        assert payload["max_tokens"] == 128_000
+        assert "temperature" not in payload
+        assert payload["output_config"] == {"effort": "low"}
+        assert payload.get("thinking", {}).get("type") != "disabled"
+
+    def test_configured_output_limit_wins(self, model):
+        llm = mod.AnthropicClient(model=model, max_tokens=9000, api_key="x").get_llm()
+        assert llm.max_tokens == 9000

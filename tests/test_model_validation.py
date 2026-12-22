@@ -98,3 +98,15 @@ def test_a_retired_model_id_still_runs_without_a_warning(provider, model):
     from tradingagents.llm_clients.validators import validate_model
 
     assert validate_model(provider, model)
+
+
+@pytest.mark.unit
+def test_claude_5_6_is_offered_without_becoming_the_first_choice():
+    from tradingagents.llm_clients.model_catalog import get_model_options
+
+    quick = [value for _, value in get_model_options("anthropic", "quick")]
+    deep = [value for _, value in get_model_options("anthropic", "deep")]
+    assert quick[0] == "claude-sonnet-5" and "claude-sonnet-5-6" in quick
+    assert deep[0] == "claude-opus-5-5" and {"claude-opus-5-6", "claude-sonnet-5-6"} <= set(deep)
+    assert validate_model("anthropic", "claude-opus-5-6")
+    assert validate_model("anthropic", "claude-sonnet-5-6")

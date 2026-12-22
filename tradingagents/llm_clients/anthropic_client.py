@@ -28,8 +28,14 @@ _EFFORT_MIN_VERSION = {"opus": (4, 5), "sonnet": (4, 6), "fable": (5, 0)}
 # ``function_calling`` structured output only asks for the tool call; on long
 # prompts the model answers in prose, the parser returns None and every
 # structured agent drops to free text. Claude's native JSON-schema output is
-# enforced server-side instead. Same prefixes langchain-anthropic 1.7.6 uses.
-_NO_FORCED_TOOL_CHOICE = ("claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5")
+# used instead. The 5.6 models are ours; the rest match langchain-anthropic 1.7.6.
+_CLAUDE_5_6 = ("claude-opus-5-6", "claude-sonnet-5-6")
+_NO_FORCED_TOOL_CHOICE = ("claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", *_CLAUDE_5_6)
+
+# langchain-anthropic 1.7.6 has no profile for the 5.6 models, so it would cap
+# them at 4096 output tokens, and their always-on thinking counts against that.
+# This is their real limit, the same value its profiles give Opus 5.5.
+_CLAUDE_5_6_MAX_TOKENS = 128_000
 
 
 def _supports_effort(model: str) -> bool:
@@ -70,7 +76,13 @@ class NormalizedChatAnthropic(ChatAnthropic):
         return payload
 
     def invoke(self, input, config=None, **kwargs):
-        return normalize_content(super().invoke(input, config, **kwargs))
+        response = super().invoke(input, config, **kwargs)
+        # Models after 5.5 can end a 200 with JSON that never matched the schema.
+        # langchain's parser closes JSON that was cut short, so it would accept a
+        # truncated decision; raise here and the caller falls back to free text.
+        if response.response_metadata.get("stop_reason") == "schema_enforcement_failed":
+            raise ValueError("Claude's output did not match the schema (schema_enforcement_failed)")
+        return normalize_content(response)
 
     def with_structured_output(self, schema, *, method=None, **kwargs):
         if method is None:
@@ -98,6 +110,10 @@ class AnthropicClient(BaseLLMClient):
             if key == "effort" and not _supports_effort(self.model):
                 continue
             llm_kwargs[key] = self.kwargs[key]
+
+        if self.model.lower().startswith(_CLAUDE_5_6):
+            llm_kwargs.setdefault("max_tokens", _CLAUDE_5_6_MAX_TOKENS)
+            llm_kwargs.pop("temperature", None)  # sampling parameters are a 400
 
         # Prompt caching for tool loops (see NormalizedChatAnthropic.auto_cache).
         # Direct Anthropic API only (a custom base_url proxy may reject it).
