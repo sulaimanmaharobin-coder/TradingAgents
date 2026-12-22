@@ -80,8 +80,17 @@ class NormalizedChatAnthropic(ChatAnthropic):
         # Models after 5.5 can end a 200 with JSON that never matched the schema.
         # langchain's parser closes JSON that was cut short, so it would accept a
         # truncated decision; raise here and the caller falls back to free text.
-        if response.response_metadata.get("stop_reason") == "schema_enforcement_failed":
+        stop_reason = response.response_metadata.get("stop_reason")
+        if stop_reason == "schema_enforcement_failed":
             raise ValueError("Claude's output did not match the schema (schema_enforcement_failed)")
+        # A token limit or refusal cuts JSON short the same way. Checked on the
+        # 5.6 models only, so results from earlier models stay as they were.
+        if (
+            "output_config" in kwargs
+            and self.model.lower().startswith(_CLAUDE_5_6)
+            and stop_reason != "end_turn"
+        ):
+            raise ValueError(f"Claude's structured output is incomplete (stop_reason: {stop_reason})")
         return normalize_content(response)
 
     def with_structured_output(self, schema, *, method=None, **kwargs):

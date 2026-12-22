@@ -69,6 +69,44 @@ def test_schema_enforcement_failure_falls_back_to_free_text(monkeypatch, content
     assert invoke_structured_or_freetext(structured, llm, "hi", lambda p: p.rating, "Test") == "free text"
 
 
+# Cut off inside the thesis: langchain's parser closes it into a valid decision.
+_CUT_DECISION = '{"rating": "Buy", "executive_summary": "Buy now", "investment_thesis": "Because'
+
+
+def _decide(monkeypatch, model, stop_reason, text):
+    llm = AnthropicClient(model=model, api_key="x").get_llm()
+    reply = AIMessage(content=text, response_metadata={"stop_reason": stop_reason})
+    _reply_with(monkeypatch, llm, reply, AIMessage(content="free text"))
+    structured = bind_structured(llm, schemas.PortfolioDecision, "Test")
+    return invoke_structured_or_freetext(structured, llm, "hi", lambda d: d.rating.value, "Test")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
+def test_cut_off_decision_falls_back_to_free_text_on_5_6(monkeypatch, model, stop_reason):
+    assert _decide(monkeypatch, model, stop_reason, _CUT_DECISION) == "free text"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6"])
+def test_finished_decision_is_used_on_5_6(monkeypatch, model):
+    assert _decide(monkeypatch, model, "end_turn", _CUT_DECISION + '"}') == "Buy"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
+def test_earlier_models_keep_their_behaviour_on_a_cut_off_decision(monkeypatch, stop_reason):
+    assert _decide(monkeypatch, "claude-opus-5-5", stop_reason, _CUT_DECISION) == "Buy"
+
+
+@pytest.mark.unit
+def test_plain_text_cut_off_at_the_token_limit_is_still_returned_on_5_6(monkeypatch):
+    llm = AnthropicClient(model="claude-opus-5-6", effort="low", api_key="x").get_llm()
+    _reply_with(monkeypatch, llm, AIMessage(content="partial", response_metadata={"stop_reason": "max_tokens"}))
+    assert llm.invoke("hi").content == "partial"
+
+
 @pytest.mark.unit
 def test_replayed_tool_loop_history_holds_no_thinking_block(monkeypatch):
     """A 5.6 model rejects a thinking block whose earlier context was edited; none is ever sent back."""
